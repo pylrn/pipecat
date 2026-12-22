@@ -1843,7 +1843,7 @@ class AssemblyAISyncSTTService(SegmentedSTTService):
                 body.get("title"),
                 body.get("detail") or body.get("message"),
             )
-            parts = [field for field in fields if field]
+            parts = [str(field) for field in fields if field is not None and field != ""]
             if parts:
                 return " - ".join(parts)
         return await response.text()
@@ -1853,7 +1853,7 @@ class AssemblyAISyncSTTService(SegmentedSTTService):
         self, transcript: str, is_final: bool, language: str | None = None
     ):
         """Handle a transcription result with tracing."""
-        await self.stop_processing_metrics()
+        pass
 
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame | None, None]:
         """Transcribe an audio segment using the AssemblyAI Sync API.
@@ -1869,7 +1869,10 @@ class AssemblyAISyncSTTService(SegmentedSTTService):
         try:
             await self.start_processing_metrics()
 
-            result = await self._transcribe(audio)
+            try:
+                result = await self._transcribe(audio)
+            finally:
+                await self.stop_processing_metrics()
 
             text = (result.get("text") or "").strip()
             if text:

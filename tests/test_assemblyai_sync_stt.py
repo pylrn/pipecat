@@ -18,11 +18,13 @@ from aiohttp import web
 from pipecat.frames.frames import (
     ErrorFrame,
     LLMContextAssistantTurnFrame,
+    MetricsFrame,
     StartFrame,
     STTUpdateSettingsFrame,
     TranscriptionFrame,
     VADUserStartedSpeakingFrame,
 )
+from pipecat.metrics.metrics import ProcessingMetricsData
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.assemblyai.stt import AssemblyAISyncSTTService
 from pipecat.services.stt_latency import ASSEMBLYAI_SYNC_TTFS_P99
@@ -706,3 +708,73 @@ async def test_a_new_run_starts_on_an_empty_conversation_context(aiohttp_client)
             context = await _context_sent(service, captured)
 
     assert context is None
+
+
+@pytest.mark.asyncio
+async def test_run_stt_stops_processing_metrics_on_empty_transcript(aiohttp_client):
+    captured = {}
+    app = _transcribe_app(captured, body={"text": "   ", "words": []})
+    async with aiohttp.ClientSession() as session:
+        service = await _service(aiohttp_client, app, session)
+        await service.setup(frame_processor_setup(TaskManager(), enable_metrics=True))
+        try:
+            pushed = []
+
+            async def capture(frame, direction=None):
+                pushed.append(frame)
+
+            service.push_frame = capture
+            await service.process_generator(service.run_stt(WAV))
+        finally:
+            await service.cleanup()
+
+    assert service._metrics._start_processing_time == 0
+    metrics_frames = [f for f in pushed if isinstance(f, MetricsFrame)]
+    assert any(isinstance(d, ProcessingMetricsData) for f in metrics_frames for d in f.data)
+    assert not any(isinstance(f, TranscriptionFrame) for f in pushed)
+
+
+@pytest.mark.asyncio
+async def test_run_stt_stops_processing_metrics_on_error(aiohttp_client):
+    captured = {}
+    app = _transcribe_app(
+        captured,
+        status=503,
+        body={"error_code": "service_unavailable", "message": "try again"},
+    )
+    async with aiohttp.ClientSession() as session:
+        service = await _service(aiohttp_client, app, session)
+        await service.setup(frame_processor_setup(TaskManager(), enable_metrics=True))
+        try:
+            pushed = []
+
+            async def capture(frame, direction=None):
+                pushed.append(frame)
+
+            service.push_frame = capture
+            await service.process_generator(service.run_stt(WAV))
+        finally:
+            await service.cleanup()
+
+    assert service._metrics._start_processing_time == 0
+    metrics_frames = [f for f in pushed if isinstance(f, MetricsFrame)]
+    assert any(isinstance(d, ProcessingMetricsData) for f in metrics_frames for d in f.data)
+    assert isinstance(pushed[-1], ErrorFrame)
+
+
+@pytest.mark.asyncio
+async def test_run_stt_formats_numeric_error_code_and_classifies_status(aiohttp_client):
+    captured = {}
+    app = _transcribe_app(
+        captured,
+        status=401,
+        body={"error_code": 401, "message": "Invalid API key"},
+    )
+    async with aiohttp.ClientSession() as session:
+        service = await _service(aiohttp_client, app, session)
+
+        error = await _run_and_report(service)
+
+    assert "401 - Invalid API key" in error.error
+    assert error.category is ErrorCategory.AUTHENTICATION
+    assert service.is_usable is False
