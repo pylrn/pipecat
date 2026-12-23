@@ -10,12 +10,22 @@ This module defines Pydantic models for handling AssemblyAI's real-time
 transcription WebSocket messages and connection configuration.
 """
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from pipecat.utils.deprecation import deprecated
+
+
+def _none_to(default: Any) -> BeforeValidator:
+    """Substitute ``default`` when AssemblyAI sends an explicit JSON ``null``."""
+    return BeforeValidator(lambda v: default if v is None else v)
+
+
+def _none_to_empty_list(v: Any) -> Any:
+    """Substitute an empty list when AssemblyAI sends an explicit JSON ``null``."""
+    return [] if v is None else v
 
 
 class Word(BaseModel):
@@ -31,11 +41,11 @@ class Word(BaseModel):
             yet assigned. Only present on final words when speaker_labels is enabled.
     """
 
-    start: int
-    end: int
-    text: str
-    confidence: float
-    word_is_final: bool = Field(..., alias="word_is_final")
+    start: int | None = None
+    end: int | None = None
+    text: Annotated[str, _none_to("")] = ""
+    confidence: float | None = None
+    word_is_final: Annotated[bool, _none_to(False)] = Field(default=False, alias="word_is_final")
     speaker: str | None = None
 
 
@@ -59,8 +69,8 @@ class BeginMessage(BaseMessage):
     """
 
     type: Literal["Begin"] = "Begin"
-    id: str
-    expires_at: int
+    id: Annotated[str, _none_to("")] = ""
+    expires_at: int | None = None
 
 
 class TurnMessage(BaseMessage):
@@ -86,12 +96,12 @@ class TurnMessage(BaseMessage):
     model_config = ConfigDict(populate_by_name=True)
 
     type: Literal["Turn"] = "Turn"
-    turn_order: int
-    turn_is_formatted: bool
-    end_of_turn: bool
-    transcript: str
-    end_of_turn_confidence: float
-    words: list[Word]
+    turn_order: Annotated[int, _none_to(0)] = 0
+    turn_is_formatted: Annotated[bool, _none_to(False)] = False
+    end_of_turn: Annotated[bool, _none_to(False)] = False
+    transcript: Annotated[str, _none_to("")] = ""
+    end_of_turn_confidence: Annotated[float, _none_to(0.0)] = 0.0
+    words: Annotated[list[Word], BeforeValidator(_none_to_empty_list)] = Field(default_factory=list)
     language_code: str | None = None
     language_confidence: float | None = None
     speaker: str | None = Field(default=None, alias="speaker_label")
@@ -106,7 +116,7 @@ class SpeechStartedMessage(BaseMessage):
     """
 
     type: Literal["SpeechStarted"] = "SpeechStarted"
-    timestamp: int
+    timestamp: Annotated[int, _none_to(0)] = 0
 
 
 class TerminationMessage(BaseMessage):
@@ -119,8 +129,8 @@ class TerminationMessage(BaseMessage):
     """
 
     type: Literal["Termination"] = "Termination"
-    audio_duration_seconds: float
-    session_duration_seconds: float
+    audio_duration_seconds: Annotated[float, _none_to(0.0)] = 0.0
+    session_duration_seconds: Annotated[float, _none_to(0.0)] = 0.0
 
 
 class SpeakerRevisionMessage(BaseMessage):
@@ -136,7 +146,9 @@ class SpeakerRevisionMessage(BaseMessage):
     """
 
     type: Literal["SpeakerRevision"] = "SpeakerRevision"
-    revisions: list[dict[str, Any]] = Field(default_factory=list)
+    revisions: Annotated[list[dict[str, Any]], BeforeValidator(_none_to_empty_list)] = Field(
+        default_factory=list
+    )
 
 
 class ErrorMessage(BaseMessage):
@@ -150,7 +162,7 @@ class ErrorMessage(BaseMessage):
 
     type: Literal["Error"] = "Error"
     error_code: int | None = None
-    error: str = ""
+    error: Annotated[str, _none_to("")] = ""
 
 
 # Union type for all possible message types

@@ -1078,3 +1078,145 @@ def test_voice_id_key_sets_the_voice():
     """A settings update keyed ``voice_id``, as other services take it, sets the voice."""
     delta = AssemblyAITTSService.Settings.from_mapping({"voice_id": "aai-mary"})
     assert delta.voice == "aai-mary"
+
+
+@pytest.mark.asyncio
+async def test_word_boundaries_with_null_words_closes_context_without_reconnect():
+    """A WordBoundaries frame with ``words: null`` closes the context without crashing."""
+    captured: dict = {"messages": []}
+
+    async def handler(ws):
+        captured["connections"] = captured.get("connections", 0) + 1
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "Begin",
+                    "id": "null-words",
+                    "expires_at": time.time() + 3600,
+                    "configuration": {"word_boundaries": True},
+                }
+            )
+        )
+        async for raw in ws:
+            msg = json.loads(raw)
+            captured["messages"].append(msg)
+            if msg["type"] == "Flush":
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "Audio",
+                            "audio": base64.b64encode(AUDIO_CHUNK).decode(),
+                            "flush_id": 0,
+                        }
+                    )
+                )
+                await ws.send(
+                    json.dumps({"type": "FlushDone", "flush_id": 0, "audio_duration_ms": CHUNK_MS})
+                )
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "WordBoundaries",
+                            "flush_id": 0,
+                            "audio_start_ms": None,
+                            "words": None,
+                        }
+                    )
+                )
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        down_frames, up_frames = await run_test(
+            _service(server),
+            frames_to_send=[
+                TTSSpeakFrame(text="Hello from AssemblyAI."),
+                SleepFrame(sleep=0.3),
+                BotStoppedSpeakingFrame(),
+            ],
+        )
+
+    assert captured["connections"] == 1
+    assert not any(isinstance(f, ErrorFrame) for f in up_frames)
+    types = [type(f) for f in down_frames]
+    assert types.index(TTSStoppedFrame) < types.index(BotStoppedSpeakingFrame)
+    text = " ".join(f.text for f in down_frames if isinstance(f, TTSTextFrame))
+    assert text == "Hello from AssemblyAI."
+
+
+@pytest.mark.asyncio
+async def test_word_boundaries_skips_entries_with_null_fields():
+    """WordBoundaries entries with null timestamps are skipped rather than crashing."""
+    captured: dict = {"messages": []}
+
+    async def handler(ws):
+        captured["connections"] = captured.get("connections", 0) + 1
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "Begin",
+                    "id": "partial-null-words",
+                    "expires_at": time.time() + 3600,
+                    "configuration": {"word_boundaries": True},
+                }
+            )
+        )
+        async for raw in ws:
+            msg = json.loads(raw)
+            captured["messages"].append(msg)
+            if msg["type"] == "Flush":
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "Audio",
+                            "audio": base64.b64encode(AUDIO_CHUNK).decode(),
+                            "flush_id": 0,
+                        }
+                    )
+                )
+                await ws.send(
+                    json.dumps({"type": "FlushDone", "flush_id": 0, "audio_duration_ms": CHUNK_MS})
+                )
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "WordBoundaries",
+                            "flush_id": 0,
+                            "audio_start_ms": 0,
+                            "words": [
+                                {"word": "Hello", "start": 0, "end": 10},
+                                {"word": None, "start": 10, "end": 15},
+                                {"word": "bad", "start": None, "end": 20},
+                                {"word": "world.", "start": 20, "end": 30},
+                            ],
+                        }
+                    )
+                )
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        down_frames, up_frames = await run_test(
+            _service(server),
+            frames_to_send=[
+                TTSSpeakFrame(text="Hello world."),
+                SleepFrame(sleep=0.3),
+                BotStoppedSpeakingFrame(),
+            ],
+        )
+
+    assert captured["connections"] == 1
+    assert not any(isinstance(f, ErrorFrame) for f in up_frames)
+    words = [f.text for f in down_frames if isinstance(f, TTSTextFrame)]
+    assert words == ["Hello", "world."]
+
+
+@pytest.mark.asyncio
+async def test_tts_error_with_null_error_text_formats_cleanly():
+    """An Error frame with ``error: null`` does not format ``None`` into the error message."""
+    captured: dict = {"messages": []}
+    error = {"error_code": 1008, "error_type": "unauthorized", "error": None, "retryable": False}
+    async with serve(_server(captured, error_before_begin=error), "127.0.0.1", 0) as server:
+        service = _service(server)
+        _, up_frames = await run_test(service, frames_to_send=[SleepFrame(sleep=0.3)])
+
+    assert not service.is_usable
+    errors = [f for f in up_frames if isinstance(f, ErrorFrame)]
+    assert any(f.error.endswith("AssemblyAI TTS error 1008 unauthorized: ") for f in errors)
+    assert all("None" not in f.error for f in errors)

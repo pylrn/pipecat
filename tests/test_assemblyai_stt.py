@@ -1942,3 +1942,71 @@ def test_error_message_without_error_code():
     assert len(errors) == 1
     assert errors[0].error.endswith("AssemblyAI STT error: Generic connection problem")
     assert errors[0].category == ErrorCategory.UNKNOWN
+
+
+def test_error_message_with_null_error_preserves_category():
+    service = AssemblyAISTTService(api_key="test-key")
+
+    errors = _errors(service, {"type": "Error", "error_code": 1008, "error": None})
+
+    assert len(errors) == 1
+    assert errors[0].error.endswith("AssemblyAI STT error [1008]: ")
+    assert errors[0].category == ErrorCategory.AUTHENTICATION
+    assert not service.is_usable
+
+
+def test_turn_with_explicit_null_fields_does_not_fail():
+    service = AssemblyAISTTService(api_key="test-key")
+    null_partial = {
+        "type": "Turn",
+        "turn_order": 0,
+        "turn_is_formatted": None,
+        "end_of_turn": None,
+        "transcript": None,
+        "end_of_turn_confidence": None,
+        "words": None,
+        "language_code": None,
+        "language_confidence": None,
+        "speaker_label": None,
+    }
+    null_word_final = {
+        "type": "Turn",
+        "turn_order": 1,
+        "turn_is_formatted": True,
+        "end_of_turn": True,
+        "transcript": "Hello world.",
+        "end_of_turn_confidence": None,
+        "words": [
+            {
+                "text": "Hello",
+                "start": None,
+                "end": None,
+                "confidence": None,
+                "word_is_final": None,
+                "speaker": None,
+            }
+        ],
+        "language_code": None,
+        "language_confidence": None,
+        "speaker_label": None,
+    }
+
+    _, down, up = _run(
+        service,
+        ServerMessageFrame(null_partial),
+        ServerMessageFrame(null_word_final),
+    )
+
+    assert not any(isinstance(f, ErrorFrame) for f in up)
+    transcriptions = [f for f in down if isinstance(f, TranscriptionFrame)]
+    assert [f.text for f in transcriptions] == ["Hello world."]
+
+
+def test_speaker_revision_with_null_revisions_is_not_an_error():
+    service = AssemblyAISTTService(
+        api_key="test-key", settings=AssemblyAISTTService.Settings(speaker_labels=True)
+    )
+
+    _, _, up = _run(service, ServerMessageFrame({"type": "SpeakerRevision", "revisions": None}))
+
+    assert not any(isinstance(f, ErrorFrame) for f in up)

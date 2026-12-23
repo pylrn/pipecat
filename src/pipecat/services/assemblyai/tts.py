@@ -655,24 +655,33 @@ class AssemblyAITTSService(WebsocketTTSService):
         await self._maybe_close_context(context_id)
 
     async def _handle_word_boundaries(self, msg: dict):
-        flush_id = msg["flush_id"]
-        context_id = self._word_contexts.pop(flush_id, None)
+        flush_id = msg.get("flush_id")
+        context_id = self._word_contexts.pop(flush_id, None) if flush_id is not None else None
         state = self._contexts.get(context_id) if context_id else None
         if not context_id or not state or flush_id not in state.awaiting_words:
             return
 
         # Word times are on the session's timeline; audio_start_ms is where
         # this request's audio starts on it.
-        offset_ms = state.awaiting_words.pop(flush_id) - msg["audio_start_ms"]
-        word_times = [
-            (word["word"], (offset_ms + word["start"]) / 1000.0) for word in msg.get("words", [])
-        ]
-        if word_times:
-            await self.add_word_timestamps(
-                word_times,
-                context_id,
-                includes_inter_frame_spaces=True if self._is_unspaced_language() else None,
-            )
+        audio_start_origin = state.awaiting_words.pop(flush_id)
+        audio_start_ms = msg.get("audio_start_ms")
+        if isinstance(audio_start_ms, (int, float)) and not isinstance(audio_start_ms, bool):
+            offset_ms = audio_start_origin - audio_start_ms
+            word_times = [
+                (word["word"], (offset_ms + word["start"]) / 1000.0)
+                for word in (msg.get("words") or [])
+                if isinstance(word, dict)
+                and isinstance(word.get("word"), str)
+                and word["word"]
+                and isinstance(word.get("start"), (int, float))
+                and not isinstance(word.get("start"), bool)
+            ]
+            if word_times:
+                await self.add_word_timestamps(
+                    word_times,
+                    context_id,
+                    includes_inter_frame_spaces=True if self._is_unspaced_language() else None,
+                )
         await self._maybe_close_context(context_id)
 
     def _is_unspaced_language(self) -> bool:
@@ -698,7 +707,8 @@ class AssemblyAITTSService(WebsocketTTSService):
         code = msg.get("error_code")
         error_type = msg.get("error_type")
         label = f"{code} {error_type}" if error_type else f"{code}"
-        text = f"AssemblyAI TTS error {label}: {msg.get('error', '')}"
+        error_msg = msg.get("error") or ""
+        text = f"AssemblyAI TTS error {label}: {error_msg}"
         if code == 3014 and not (is_given(self._settings.model) and self._settings.model):
             text = f"{text} ({_NOT_PAIRED_HINT})"
 
