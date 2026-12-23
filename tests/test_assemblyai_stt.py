@@ -1942,3 +1942,81 @@ def test_error_message_without_error_code():
     assert len(errors) == 1
     assert errors[0].error.endswith("AssemblyAI STT error: Generic connection problem")
     assert errors[0].category == ErrorCategory.UNKNOWN
+
+
+# --- transcript language resolution ---
+
+
+def test_detected_language_without_confidence_is_honored():
+    service = AssemblyAISTTService(api_key="test-key")
+    turn = _turn("Hola", end_of_turn=False)
+    turn["language_code"] = "es"
+
+    frames = _transcription_frames(service, ServerMessageFrame(turn))
+
+    assert len(frames) == 1
+    assert isinstance(frames[0], InterimTranscriptionFrame)
+    assert frames[0].language == Language.ES
+
+
+@pytest.mark.parametrize("confidence", [0.0, 0.45])
+def test_low_or_zero_language_confidence_warns_and_uses_fallback(confidence):
+    service = AssemblyAISTTService(
+        api_key="test-key",
+        settings=AssemblyAISTTService.Settings(language_codes=[Language.ES]),
+    )
+    turn = _turn("Bonjour", end_of_turn=True)
+    turn["language_code"] = "fr"
+    turn["language_confidence"] = confidence
+
+    sink = io.StringIO()
+    handler_id = logger.add(sink, level="WARNING", format="{message}")
+    try:
+        frames = _transcription_frames(service, ServerMessageFrame(turn))
+    finally:
+        logger.remove(handler_id)
+
+    assert len(frames) == 1
+    assert isinstance(frames[0], TranscriptionFrame)
+    assert frames[0].language == Language.ES
+    assert f"({confidence:.2f})" in sink.getvalue()
+
+
+@pytest.mark.parametrize(
+    "settings_kwargs, expected",
+    [
+        ({"language_codes": [Language.ES]}, Language.ES),
+        ({"language_codes": [Language.ES_MX, Language.ES_ES]}, Language.ES),
+        ({"language_code": "fr"}, Language.FR),
+        ({"language": Language.DE}, Language.DE),
+        ({"language_codes": [Language.ES, Language.FR]}, Language.EN),
+        ({"model": "universal-streaming-english", "language_codes": [Language.ES]}, Language.EN),
+    ],
+)
+def test_missing_detected_language_uses_configured_fallback(settings_kwargs, expected):
+    service = AssemblyAISTTService(
+        api_key="test-key",
+        settings=AssemblyAISTTService.Settings(**settings_kwargs),
+    )
+
+    frames = _transcription_frames(service, ServerMessageFrame(_turn("Hola", end_of_turn=True)))
+
+    assert len(frames) == 1
+    assert frames[0].language == expected
+
+
+def test_language_codes_hot_update_updates_fallback_language():
+    service = AssemblyAISTTService(
+        api_key="test-key",
+        settings=AssemblyAISTTService.Settings(language_codes=[Language.ES]),
+    )
+
+    _, down, _ = _run(
+        service,
+        _update(language_codes=[Language.JA]),
+        ServerMessageFrame(_turn("こんにちは", end_of_turn=True)),
+    )
+
+    frames = [f for f in down if isinstance(f, TranscriptionFrame)]
+    assert len(frames) == 1
+    assert frames[0].language == Language.JA

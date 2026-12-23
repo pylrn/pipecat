@@ -1373,6 +1373,32 @@ class AssemblyAISTTService(WebsocketSTTService):
             f"Session Duration={message.session_duration_seconds}s"
         )
 
+    def _default_transcript_language(self) -> Language:
+        """Return the configured single language to use when detection is absent or uncertain."""
+        language_codes = self._settings.language_codes
+        if (
+            is_u3_pro_model(self._settings.model)
+            and isinstance(language_codes, list)
+            and language_codes
+        ):
+            if len(language_codes) == 1:
+                return language_codes[0]
+            prepared = _prepare_language_codes(language_codes)
+            if len(prepared) == 1:
+                return map_language_from_assemblyai(prepared[0])
+
+        language_code = self._settings.language_code
+        if isinstance(language_code, str) and language_code and language_code.lower() != "multi":
+            return map_language_from_assemblyai(language_code)
+
+        configured_language = self._settings.language
+        if isinstance(configured_language, Language):
+            return configured_language
+        if isinstance(configured_language, str) and configured_language:
+            return map_language_from_assemblyai(configured_language)
+
+        return Language.EN
+
     async def _handle_transcription(self, message: TurnMessage):
         """Handle transcription results with two turn detection modes.
 
@@ -1401,15 +1427,16 @@ class AssemblyAISTTService(WebsocketSTTService):
                 await self._push_transcription_finalized()
             return
 
-        # Use detected language if available with sufficient confidence
-        language = Language.EN
-        if message.language_code and message.language_confidence:
-            if message.language_confidence >= 0.7:
+        # Use detected language if available with sufficient confidence;
+        # confidence may be omitted on partial turns.
+        language = self._default_transcript_language()
+        if message.language_code:
+            if message.language_confidence is None or message.language_confidence >= 0.7:
                 language = map_language_from_assemblyai(message.language_code)
             else:
                 logger.warning(
                     f"Low language detection confidence ({message.language_confidence:.2f}) "
-                    f"for language '{message.language_code}', falling back to English"
+                    f"for language '{message.language_code}', falling back to {language.value}"
                 )
 
         # Only final turns carry speakers, so only they are split and formatted.
