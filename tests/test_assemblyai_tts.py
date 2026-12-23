@@ -1078,3 +1078,83 @@ def test_voice_id_key_sets_the_voice():
     """A settings update keyed ``voice_id``, as other services take it, sets the voice."""
     delta = AssemblyAITTSService.Settings.from_mapping({"voice_id": "aai-mary"})
     assert delta.voice == "aai-mary"
+
+
+@pytest.mark.asyncio
+async def test_failed_cancel_send_does_not_strand_cancels_pending():
+    """A failed Cancel send must not leave _cancels_pending > 0 and drop future Audio."""
+    service = AssemblyAITTSService(api_key="test-key")
+    service._requests[0] = "ctx-1"
+
+    class OpenSocket:
+        state = assemblyai_tts.State.OPEN
+
+        async def send(self, _data):
+            raise ConnectionError("send failed")
+
+    service._websocket = OpenSocket()
+    await service.on_audio_context_interrupted("ctx-1")
+
+    assert service._cancels_pending == 0
+    assert service._follow_server_flush_id({"type": "Audio", "flush_id": 1}) is True
+
+
+@pytest.mark.asyncio
+async def test_run_tts_reconnects_when_websocket_is_closing_and_cleans_context_on_error():
+    """run_tts reconnects if the socket is CLOSING and forgets the context on send error."""
+
+    class ClosingSocket:
+        state = assemblyai_tts.State.CLOSING
+
+        async def close(self):
+            self.state = assemblyai_tts.State.CLOSED
+
+    service = AssemblyAITTSService(api_key="test-key")
+    service._websocket = ClosingSocket()
+    connect_calls = 0
+
+    async def fake_connect():
+        nonlocal connect_calls
+        connect_calls += 1
+
+        class BrokenSocket:
+            state = assemblyai_tts.State.OPEN
+
+            async def send(self, _data):
+                raise RuntimeError("boom")
+
+            async def close(self):
+                self.state = assemblyai_tts.State.CLOSED
+
+        service._websocket = BrokenSocket()
+
+    async def fake_disconnect():
+        service._websocket = None
+
+    service._connect = fake_connect
+    service._disconnect = fake_disconnect
+    service._context_state("ctx-err")
+
+    frames = [frame async for frame in service.run_tts("Hello.", "ctx-err")]
+
+    # First connect replaces the CLOSING socket; second connect runs in the except handler.
+    assert connect_calls == 2
+    assert any(isinstance(f, ErrorFrame) for f in frames)
+    assert any(isinstance(f, TTSStoppedFrame) and f.context_id == "ctx-err" for f in frames)
+    assert "ctx-err" not in service._contexts
+
+
+@pytest.mark.asyncio
+async def test_word_boundaries_tolerates_null_words_and_null_audio_start():
+    """A WordBoundaries frame with words=null or audio_start_ms=null must not crash."""
+    service = AssemblyAITTSService(api_key="test-key")
+    state = service._context_state("ctx-1")
+    state.turn_done = True
+    state.awaiting_words[0] = 0
+    service._word_contexts[0] = "ctx-1"
+
+    await service._handle_word_boundaries(
+        {"type": "WordBoundaries", "flush_id": 0, "audio_start_ms": None, "words": None}
+    )
+
+    assert "ctx-1" not in service._contexts

@@ -544,6 +544,7 @@ class AssemblyAITTSService(WebsocketTTSService):
                 try:
                     await self._send({"type": "Cancel"})
                 except Exception as e:
+                    self._cancels_pending = max(0, self._cancels_pending - 1)
                     logger.warning(f"{self}: error sending Cancel: {e}")
         await self._forget_context(context_id)
         await super().on_audio_context_interrupted(context_id)
@@ -609,8 +610,11 @@ class AssemblyAITTSService(WebsocketTTSService):
         """
         if self._cancels_pending:
             return False
+        flush_id = msg.get("flush_id")
+        if flush_id is None:
+            return False
         if self._rebase_flush_id and self._requests:
-            shift = msg["flush_id"] - min(self._requests)
+            shift = flush_id - min(self._requests)
             self._requests = {flush_id + shift: owner for flush_id, owner in self._requests.items()}
             self._next_flush_id += shift
             self._rebase_flush_id = False
@@ -630,11 +634,13 @@ class AssemblyAITTSService(WebsocketTTSService):
         logger.debug(f"{self}: session {self._session_id} started: {configuration}")
 
     async def _handle_audio(self, msg: dict):
-        context_id = self._requests.get(msg["flush_id"])
-        if not context_id or not self.audio_context_available(context_id):
+        flush_id = msg.get("flush_id")
+        audio_b64 = msg.get("audio")
+        context_id = self._requests.get(flush_id) if flush_id is not None else None
+        if not context_id or not audio_b64 or not self.audio_context_available(context_id):
             return
         frame = TTSAudioRawFrame(
-            audio=base64.b64decode(msg["audio"]),
+            audio=base64.b64decode(audio_b64),
             sample_rate=self.sample_rate,
             num_channels=1,
             context_id=context_id,
@@ -642,8 +648,8 @@ class AssemblyAITTSService(WebsocketTTSService):
         await self.append_to_audio_context(context_id, frame)
 
     async def _handle_flush_done(self, msg: dict):
-        flush_id = msg["flush_id"]
-        context_id = self._requests.pop(flush_id, None)
+        flush_id = msg.get("flush_id")
+        context_id = self._requests.pop(flush_id, None) if flush_id is not None else None
         if not context_id:
             return
         state = self._context_state(context_id)
@@ -655,17 +661,18 @@ class AssemblyAITTSService(WebsocketTTSService):
         await self._maybe_close_context(context_id)
 
     async def _handle_word_boundaries(self, msg: dict):
-        flush_id = msg["flush_id"]
-        context_id = self._word_contexts.pop(flush_id, None)
+        flush_id = msg.get("flush_id")
+        context_id = self._word_contexts.pop(flush_id, None) if flush_id is not None else None
         state = self._contexts.get(context_id) if context_id else None
         if not context_id or not state or flush_id not in state.awaiting_words:
             return
 
         # Word times are on the session's timeline; audio_start_ms is where
         # this request's audio starts on it.
-        offset_ms = state.awaiting_words.pop(flush_id) - msg["audio_start_ms"]
+        offset_ms = state.awaiting_words.pop(flush_id) - (msg.get("audio_start_ms") or 0)
         word_times = [
-            (word["word"], (offset_ms + word["start"]) / 1000.0) for word in msg.get("words", [])
+            (word["word"], (offset_ms + word["start"]) / 1000.0)
+            for word in (msg.get("words") or [])
         ]
         if word_times:
             await self.add_word_timestamps(
@@ -744,6 +751,9 @@ class AssemblyAITTSService(WebsocketTTSService):
         try:
             if not self._websocket or self._websocket.state is State.CLOSED:
                 await self._connect()
+            elif self._websocket.state is not State.OPEN:
+                await self._disconnect()
+                await self._connect()
             else:
                 await self._renew_session_if_expiring()
 
@@ -766,6 +776,7 @@ class AssemblyAITTSService(WebsocketTTSService):
         except Exception as e:
             yield ErrorFrame(error=f"AssemblyAI TTS error: {e}")
             yield TTSStoppedFrame(context_id=context_id)
+            await self._forget_context(context_id)
             await self._disconnect()
             await self._connect()
             return
