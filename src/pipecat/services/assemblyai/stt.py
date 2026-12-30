@@ -724,6 +724,13 @@ class AssemblyAISTTService(WebsocketSTTService):
                 "such as [Language.ES] declares one language)."
             )
 
+        # Remember user-provided turn-detection settings before Pipecat mode
+        # overwrites them, so switching models in _update_settings restores
+        # clean baselines instead of carrying one model's overrides to another.
+        user_end_of_turn_confidence_threshold = default_settings.end_of_turn_confidence_threshold
+        user_min_turn_silence = default_settings.min_turn_silence
+        user_max_turn_silence = default_settings.max_turn_silence
+
         # 6. Configure pipecat turn mode (mutates default_settings). Manual mode
         # leaves the turn silences to the server: max_turn_silence is its only
         # turn end, a fallback for when no ForceEndpoint arrives.
@@ -743,6 +750,9 @@ class AssemblyAISTTService(WebsocketSTTService):
         self._vad_force_turn_endpoint = vad_force_turn_endpoint
         self._manual_mode = manual_mode
         self._should_interrupt = should_interrupt
+        self._user_end_of_turn_confidence_threshold = user_end_of_turn_confidence_threshold
+        self._user_min_turn_silence = user_min_turn_silence
+        self._user_max_turn_silence = user_max_turn_silence
 
         # Init-only audio config (not runtime-updatable)
         self._encoding = encoding
@@ -767,7 +777,9 @@ class AssemblyAISTTService(WebsocketSTTService):
 
         self._register_event_handler("on_end_of_turn")
 
-    def _configure_pipecat_turn_mode(self, settings: Settings, is_u3_pro: bool):
+    def _configure_pipecat_turn_mode(
+        self, settings: Settings, is_u3_pro: bool, *, warn_max_turn_silence: bool = True
+    ):
         """Configure settings for Pipecat turn detection mode.
 
         When vad_force_turn_endpoint is enabled, force AssemblyAI to return
@@ -791,6 +803,8 @@ class AssemblyAISTTService(WebsocketSTTService):
         Args:
             settings: The settings to configure in place.
             is_u3_pro: Whether using a U3 Pro model.
+            warn_max_turn_silence: Whether to warn if ``max_turn_silence`` is set
+                on a U3 Pro model and will be overridden.
         """
         if is_u3_pro:
             # U3 Pro: Synchronize max_turn_silence with min_turn_silence
@@ -799,7 +813,7 @@ class AssemblyAISTTService(WebsocketSTTService):
                 min_silence = 100
 
             # Warn if user set max_turn_silence (will be overridden)
-            if settings.max_turn_silence is not None:
+            if warn_max_turn_silence and settings.max_turn_silence is not None:
                 logger.warning(
                     f"Your max_turn_silence value ({settings.max_turn_silence}ms) will be "
                     f"OVERRIDDEN in Pipecat mode (vad_force_turn_endpoint=True). It will be set to "
@@ -894,18 +908,49 @@ class AssemblyAISTTService(WebsocketSTTService):
                 )
                 delta = replace(delta, model=NOT_GIVEN)
 
+        if is_given(delta.end_of_turn_confidence_threshold):
+            self._user_end_of_turn_confidence_threshold = delta.end_of_turn_confidence_threshold
+        if is_given(delta.min_turn_silence):
+            self._user_min_turn_silence = delta.min_turn_silence
+        if is_given(delta.max_turn_silence):
+            self._user_max_turn_silence = delta.max_turn_silence
+
         changed = await super()._update_settings(delta)
 
         if not changed:
             return changed
 
-        if self._manual_mode and not _uses_manual_mode(
+        left_manual_mode = self._manual_mode and not _uses_manual_mode(
             self._settings, self._vad_force_turn_endpoint
-        ):
+        )
+        if left_manual_mode:
             # A preset, a model without manual mode, or speaker labels left it.
             # Each is a connect-time field, so the reconnect below applies this.
             self._manual_mode = False
-            self._configure_pipecat_turn_mode(self._settings, is_u3_pro_model(self._settings.model))
+
+        if self._vad_force_turn_endpoint and not self._manual_mode:
+            is_u3_pro = is_u3_pro_model(self._settings.model)
+            if left_manual_mode or "model" in changed:
+                # Restore user baselines so switching between U3 Pro and
+                # universal-streaming does not carry over the previous model's
+                # Pipecat-mode turn-detection overrides.
+                self._settings.end_of_turn_confidence_threshold = (
+                    self._user_end_of_turn_confidence_threshold
+                )
+                self._settings.min_turn_silence = self._user_min_turn_silence
+                self._settings.max_turn_silence = self._user_max_turn_silence
+                self._configure_pipecat_turn_mode(
+                    self._settings,
+                    is_u3_pro,
+                    warn_max_turn_silence=is_given(delta.max_turn_silence),
+                )
+            elif is_u3_pro and ("min_turn_silence" in changed or "max_turn_silence" in changed):
+                self._configure_pipecat_turn_mode(
+                    self._settings,
+                    True,
+                    warn_max_turn_silence=is_given(delta.max_turn_silence)
+                    and delta.max_turn_silence is not None,
+                )
 
         if set(changed) - HOT_UPDATABLE_SETTINGS - LOCAL_SETTINGS:
             # A connect-time-only field changed (they become WS query params,

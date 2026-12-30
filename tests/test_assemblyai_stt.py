@@ -1859,6 +1859,88 @@ def test_update_settings_ignores_speaker_labels_in_manual_mode():
     assert server.reconnects == 0
 
 
+def test_update_settings_syncs_max_turn_silence_with_min_turn_silence():
+    """Updating min_turn_silence on a U3 Pro model in Pipecat mode keeps
+    max_turn_silence equal to it without warning about the prior auto value."""
+    service = AssemblyAISTTService(
+        api_key="test-key", settings=AssemblyAISTTService.Settings(model="universal-3-6-pro")
+    )
+
+    with _warnings() as warnings:
+        server, _, _ = _run(service, _update(min_turn_silence=250))
+
+    assert server.query["min_turn_silence"] == ["250"]
+    assert server.query["max_turn_silence"] == ["250"]
+    assert server.reconnects == 1
+    assert "max_turn_silence" not in warnings.getvalue()
+
+
+def test_update_settings_clears_min_turn_silence_back_to_pipecat_default():
+    service = AssemblyAISTTService(
+        api_key="test-key",
+        settings=AssemblyAISTTService.Settings(model="universal-3-6-pro", min_turn_silence=250),
+    )
+
+    server, _, _ = _run(service, _update(min_turn_silence=None))
+
+    assert server.query["min_turn_silence"] == ["100"]
+    assert server.query["max_turn_silence"] == ["100"]
+    assert server.reconnects == 1
+
+
+def test_update_settings_warns_and_overrides_explicit_max_turn_silence_in_pipecat_mode():
+    service = AssemblyAISTTService(
+        api_key="test-key", settings=AssemblyAISTTService.Settings(model="universal-3-6-pro")
+    )
+
+    with _warnings() as warnings:
+        server, _, _ = _run(service, _update(max_turn_silence=500))
+
+    assert server.query["min_turn_silence"] == ["100"]
+    assert server.query["max_turn_silence"] == ["100"]
+    assert "OVERRIDDEN" in warnings.getvalue()
+
+
+def test_update_settings_does_not_sync_turn_silence_when_vad_force_disabled():
+    service = AssemblyAISTTService(
+        api_key="test-key",
+        vad_force_turn_endpoint=False,
+        settings=AssemblyAISTTService.Settings(model="universal-3-6-pro"),
+    )
+
+    server, _, _ = _run(service, _update(min_turn_silence=250))
+
+    assert server.query["min_turn_silence"] == ["250"]
+    assert "max_turn_silence" not in server.query
+
+
+def test_update_settings_reconfigures_turn_mode_between_u3_pro_and_universal_streaming():
+    service = AssemblyAISTTService(
+        api_key="test-key", settings=AssemblyAISTTService.Settings(model="universal-3-6-pro")
+    )
+
+    # U3 Pro -> universal-streaming: drop U3 Pro's max_turn_silence and apply universal-streaming defaults.
+    server, _, _ = _run(
+        service,
+        _update(model="universal-streaming-english"),
+        _update(model="universal-3-6-pro"),
+    )
+
+    first_query = parse_qs(urlparse(server.connections[1].url).query)
+    assert first_query["speech_model"] == ["universal-streaming-english"]
+    assert first_query["end_of_turn_confidence_threshold"] == ["1.0"]
+    assert first_query["min_turn_silence"] == ["160"]
+    assert "max_turn_silence" not in first_query
+
+    # universal-streaming -> U3 Pro: drop universal-streaming's threshold and restore U3 Pro defaults.
+    second_query = server.query
+    assert second_query["speech_model"] == ["universal-3-6-pro"]
+    assert "end_of_turn_confidence_threshold" not in second_query
+    assert second_query["min_turn_silence"] == ["100"]
+    assert second_query["max_turn_silence"] == ["100"]
+    assert server.reconnects == 2
+
+
 @pytest.mark.parametrize("manual", [True, False])
 def test_vad_stop_sends_force_endpoint_after_the_buffered_audio(manual):
     """The tail of the turn reaches AssemblyAI before the ForceEndpoint, so the
