@@ -1909,6 +1909,48 @@ def test_disconnect_pads_a_tail_under_20ms():
     assert server.sent == [_pcm(10) + b"\0" * 320, TERMINATE]  # 10 ms, padded to 20 ms
 
 
+def _mulaw(ms: int, byte: bytes = b"\x7f") -> bytes:
+    """8-bit mu-law mono audio at 8 kHz (1 byte per sample)."""
+    return byte * (8 * ms)
+
+
+def _mulaw_audio(ms: int, byte: bytes = b"\x7f") -> InputAudioRawFrame:
+    return InputAudioRawFrame(audio=_mulaw(ms, byte), sample_rate=8000, num_channels=1)
+
+
+def test_pcm_mulaw_chunks_and_flushes_tail_using_1_byte_per_sample():
+    """pcm_mulaw is 1 byte/sample, so 50 ms is 400 B and 20 ms min tail is 160 B at 8 kHz."""
+    service = AssemblyAISTTService(
+        api_key="test-key",
+        sample_rate=8000,
+        encoding="pcm_mulaw",
+        settings=AssemblyAISTTService.Settings(model=MANUAL_MODEL, mode="manual"),
+    )
+
+    server, _, _ = _run(
+        service,
+        _mulaw_audio(80),  # 640 B: one 50 ms chunk (400 B) + 30 ms tail (240 B >= 160 B)
+        _vad_stop(),
+    )
+
+    assert [len(m) // 8 for m in server.sent[:2]] == [50, 30]
+    assert server.sent[2:] == [FORCE_ENDPOINT, TERMINATE]
+
+
+def test_pcm_mulaw_disconnect_pads_short_tail_to_20ms_with_mulaw_silence():
+    """A sub-20 ms pcm_mulaw tail is padded to 20 ms (160 B at 8 kHz) with 0xff."""
+    service = AssemblyAISTTService(
+        api_key="test-key",
+        sample_rate=8000,
+        encoding="pcm_mulaw",
+        settings=AssemblyAISTTService.Settings(model=MANUAL_MODEL, mode="manual"),
+    )
+
+    server, _, _ = _run(service, _mulaw_audio(10))
+
+    assert server.sent == [_mulaw(10) + b"\xff" * 80, TERMINATE]
+
+
 def _empty_final() -> dict[str, Any]:
     return _turn("", end_of_turn=True)
 

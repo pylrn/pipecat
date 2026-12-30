@@ -952,6 +952,10 @@ class AssemblyAISTTService(WebsocketSTTService):
             language_codes=_prepare_language_codes(language_codes)
         )
 
+    def _bytes_per_sample(self) -> int:
+        """Return the number of bytes per audio sample for the configured encoding."""
+        return 1 if self._encoding == "pcm_mulaw" else 2
+
     async def setup(self, setup: FrameProcessorSetup):
         """Set up the service and connect.
 
@@ -959,7 +963,9 @@ class AssemblyAISTTService(WebsocketSTTService):
             setup: Configuration object containing setup parameters.
         """
         await super().setup(setup)
-        self._chunk_size_bytes = int(self._chunk_size_ms * self.sample_rate * 2 / 1000)
+        self._chunk_size_bytes = int(
+            self._chunk_size_ms * self.sample_rate * self._bytes_per_sample() / 1000
+        )
         await self._connect()
 
     async def stop(self, frame: EndFrame):
@@ -1005,7 +1011,7 @@ class AssemblyAISTTService(WebsocketSTTService):
 
     def _min_audio_chunk_bytes(self) -> int:
         """Return the size of the shortest audio chunk AssemblyAI accepts."""
-        return int(MIN_AUDIO_CHUNK_MS * self.sample_rate * 2 / 1000)
+        return int(MIN_AUDIO_CHUNK_MS * self.sample_rate * self._bytes_per_sample() / 1000)
 
     async def _send_audio_tail(self, websocket):
         """Send the audio buffered since the last full chunk.
