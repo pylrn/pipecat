@@ -153,6 +153,11 @@ def test_language_converts_to_the_assemblyai_code():
     service = AssemblyAISyncSTTService(api_key="k", aiohttp_session=object())
 
     assert service.language_to_service_language(Language.ES_US) == "es"
+    assert service.language_to_service_language(Language.ZH_HK) == "yue"
+    assert service.language_to_service_language(Language.CMN) == "zh"
+    assert service.language_to_service_language(Language.CMN_CN) == "zh"
+    assert service.language_to_service_language(Language.NB) == "no"
+    assert service.language_to_service_language(Language.NB_NO) == "no"
 
 
 #

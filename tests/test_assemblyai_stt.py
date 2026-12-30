@@ -862,6 +862,9 @@ def test_language_codes_sent_json_encoded(languages, expected):
         (Language.ZU, "zu"),
         (Language.XH, "xh"),
         (Language.NN, "nn"),
+        (Language.ZH_HK, "yue"),
+        (Language.CMN, "zh"),
+        (Language.NB, "no"),
     ],
 )
 def test_language_codes_covers_universal_3_6_pro_additions(language, expected):
@@ -880,6 +883,25 @@ def test_language_codes_covers_universal_3_6_pro_additions(language, expected):
 
     assert query["language_codes"] == [json.dumps([expected])]
     assert "not verified" not in sink.getvalue()
+
+
+@pytest.mark.parametrize(
+    "languages, expected",
+    [
+        ([Language.CMN_CN], ["zh"]),
+        ([Language.NB_NO], ["no"]),
+        ([Language.ZH_HK, Language.YUE], ["yue"]),
+        ([Language.CMN, Language.ZH_CN], ["zh"]),
+        ([Language.NB, Language.NO], ["no"]),
+        ([Language.ZH_HK, Language.ZH_CN], ["yue", "zh"]),
+    ],
+)
+def test_language_codes_resolve_cantonese_mandarin_and_bokmal_aliases(languages, expected):
+    service = AssemblyAISTTService(
+        api_key="test-key",
+        settings=AssemblyAISTTService.Settings(language_codes=languages),
+    )
+    assert _query(service)["language_codes"] == [json.dumps(expected)]
 
 
 @pytest.mark.parametrize("model", ["universal-streaming-multilingual", "u3-rt-pro-beta-1"])

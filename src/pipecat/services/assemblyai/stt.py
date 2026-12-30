@@ -201,7 +201,10 @@ def language_to_assemblyai_language(language: Language) -> str:
     """Convert a Pipecat Language to an AssemblyAI language code.
 
     AssemblyAI declares languages as base ISO codes, so regional variants
-    (``Language.ES_MX``) resolve to their base code (``"es"``).
+    (``Language.ES_MX``) resolve to their base code (``"es"``). Hong Kong
+    Chinese (``Language.ZH_HK``) maps to Cantonese (``"yue"``), Mandarin
+    (``Language.CMN``) to ``"zh"``, and Norwegian Bokmål (``Language.NB``)
+    to ``"no"``.
 
     Args:
         language: The Language enum value to convert.
@@ -213,6 +216,7 @@ def language_to_assemblyai_language(language: Language) -> str:
         Language.AF: "af",
         Language.AR: "ar",
         Language.CA: "ca",
+        Language.CMN: "zh",
         Language.DA: "da",
         Language.DE: "de",
         Language.EN: "en",
@@ -228,6 +232,7 @@ def language_to_assemblyai_language(language: Language) -> str:
         Language.JA: "ja",
         Language.KO: "ko",
         Language.MR: "mr",
+        Language.NB: "no",
         Language.NL: "nl",
         Language.NN: "nn",
         Language.NO: "no",
@@ -241,6 +246,7 @@ def language_to_assemblyai_language(language: Language) -> str:
         Language.XH: "xh",
         Language.YUE: "yue",
         Language.ZH: "zh",
+        Language.ZH_HK: "yue",
         Language.ZU: "zu",
     }
     return resolve_language(language, LANGUAGE_MAP, use_base_code=True)
